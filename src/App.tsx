@@ -6,7 +6,6 @@ import { ScopeProvider } from './context/ScopeContext';
 import Layout from './components/Layout';
 import { Spinner } from './components/ui';
 import Login from './pages/Login';
-import PairDevice from './pages/PairDevice';
 import Dashboard from './pages/Dashboard';
 import Trips from './pages/Trips';
 import Buses from './pages/Buses';
@@ -26,10 +25,9 @@ function AdminOnly({ children }: { children: React.ReactElement }) {
 }
 
 function Shell() {
-  const { fbUser, session, needsDeviceAuth, loading } = useAuth();
+  const { fbUser, session, loading } = useAuth();
   if (loading) return <Spinner />;
-  if (!fbUser) return <Login />;
-  if (needsDeviceAuth || !session) return <PairDevice />;
+  if (!fbUser || !session) return <Login />;
   return (
     <ScopeProvider>
       <Routes>

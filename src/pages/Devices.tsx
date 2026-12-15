@@ -5,44 +5,13 @@ import { fmtDateTime } from '../lib/format';
 import { branchName, type DeviceDoc, type BranchId } from '../lib/types';
 import { PageHeader, Modal, Confirm, Badge, Icon, EmptyState, Spinner } from '../components/ui';
 import { useToast } from '../context/ToastContext';
-import { db } from '../firebase';
-import { doc, setDoc, serverTimestamp, Timestamp } from 'firebase/firestore';
-import { newPairingCode } from '../lib/device';
 
 export default function Devices() {
   const { session } = useAuth();
   const { rows: devices, loading } = useCollection('devices', 'createdAt');
   const toast = useToast();
-  const [pairOpen, setPairOpen] = useState(false);
-  const [pairRole, setPairRole] = useState<'branch' | 'superadmin'>('branch');
-  const [pairBranch, setPairBranch] = useState<BranchId>('garoowe');
-  const [pairLabel, setPairLabel] = useState('');
-  const [generated, setGenerated] = useState('');
   const [editDev, setEditDev] = useState<DeviceDoc | null>(null);
   const [del, setDel] = useState<DeviceDoc | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState('');
-
-  async function createCode() {
-    if (!db) { setErr('Firestore ma diyaarsana'); return; }
-    setBusy(true); setErr('');
-    try {
-      const code = newPairingCode(6);
-      await setDoc(doc(db, 'pairingCodes', code), {
-        code,
-        role: pairRole,
-        branchId: pairRole === 'branch' ? pairBranch : null,
-        label: pairLabel || '',
-        used: false,
-        claimedBy: '',
-        createdBy: session?.deviceId || '',
-        createdAt: serverTimestamp(),
-        expiresAt: Timestamp.fromMillis(Date.now() + 24 * 3600 * 1000),
-      });
-      setGenerated(code);
-    } catch (e: any) { setErr(e?.message || 'Khalad'); }
-    finally { setBusy(false); }
-  }
 
   async function toggleRevoke(d: DeviceDoc) {
     try {
@@ -66,14 +35,9 @@ export default function Devices() {
 
   return (
     <>
-      <PageHeader title="Aaladaha La Oggolaaday / Authorised Devices">
-        <button className="btn" onClick={() => { setPairOpen(true); setGenerated(''); setErr(''); }}>
-          <Icon name="plus" size={15} /> Aalad Cusub Oggolow
-        </button>
-      </PageHeader>
+      <PageHeader title="Aaladaha La Oggolaaday / Authorised Devices" />
       <p className="hint" style={{ marginBottom: 12 }}>
-        Code-ka aad abuurto waxaa aaladda cusub lagu gelayaa marka account-ka shirkaddu soo galo.
-        Aalad laanta ah awood uma leh inay isu beddelo Super Admin — qofka laanta la siiyay wuxuu arkaa kaliya xogta laantiisa.
+        Liiska aaladaha horey loo diiwaangeliyay. Galitaanku hadda waa email + password oo keliya.
       </p>
       <div className="card">
         {loading ? <Spinner /> : devices.length === 0 ? <EmptyState text="Aalado ma jiraan." /> : (
@@ -105,47 +69,6 @@ export default function Devices() {
           </div>
         )}
       </div>
-
-      {pairOpen && (
-        <Modal title="Aalad Cusub Oggolow" onClose={() => setPairOpen(false)}>
-          {generated ? (
-            <div className="pair-box">
-              <p>Kan waa code-ka — geli aaladda cusub markay Google account-ka ku galo:</p>
-              <div className="big-code">{generated}</div>
-              <p className="hint">Code-ku wuxuu shaqeeyaa hal mar oo wuxuu baaba'aa 24 saac gudahood. Mar dambe ma muujin doono.</p>
-              <div className="form-actions" style={{ justifyContent: 'center' }}>
-                <button className="btn" onClick={() => setPairOpen(false)}>Dhammaystir</button>
-              </div>
-            </div>
-          ) : (
-            <>
-              <div className="field">
-                <label>Doorka</label>
-                <select value={pairRole} onChange={(e) => setPairRole(e.target.value as any)}>
-                  <option value="branch">Laan (Branch)</option>
-                  <option value="superadmin">Super Admin</option>
-                </select>
-              </div>
-              {pairRole === 'branch' && (
-                <div className="field">
-                  <label>Laanta</label>
-                  <select value={pairBranch} onChange={(e) => setPairBranch(e.target.value as BranchId)}>
-                    <option value="garoowe">Garoowe</option>
-                    <option value="boosaaso">Boosaaso</option>
-                    <option value="gaalkacyo">Gaalkacyo</option>
-                  </select>
-                </div>
-              )}
-              <div className="field"><label>Magac (ikhtiyaari)</label><input value={pairLabel} onChange={(e) => setPairLabel(e.target.value)} placeholder="tus. Boosaaso Office PC" /></div>
-              {err && <p className="error-text">{err}</p>}
-              <div className="form-actions">
-                <button className="btn ghost" onClick={() => setPairOpen(false)}>Jooji</button>
-                <button className="btn" onClick={createCode} disabled={busy}>{busy ? 'Abuuraya...' : 'Abuur Code'}</button>
-              </div>
-            </>
-          )}
-        </Modal>
-      )}
 
       {editDev && (
         <Modal title={`Beddel — ${editDev.name}`} onClose={() => setEditDev(null)}>
