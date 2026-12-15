@@ -22,13 +22,22 @@ import { loadDeviceCredentials, saveDeviceCredentials, clearDeviceCredentials, d
 
 const DEVICE_DOMAIN = '@device.super';
 
+// Only the company owner account may pass the login gate.
+// (Device accounts dev_*@device.super bypass this — they are the real sessions.)
+const ALLOWED_GATE_EMAILS = new Set([
+  'abdinasircali251@gmail.com',
+  'abdinaasircali251@gmail.com',
+]);
+
 interface AuthCtx {
   fbUser: User | null;
   session: Session | null;
   needsDeviceAuth: boolean;
   googleEmail: string | null;
+  gateError: string | null;
   loading: boolean;
   signInWithGoogle: () => Promise<void>;
+  signInWithEmail: (email: string, password: string) => Promise<void>;
   pairDevice: (code: string, deviceName?: string) => Promise<void>;
   bootstrapSuperAdmin: (deviceName?: string) => Promise<void>;
   logout: () => Promise<void>;
@@ -58,6 +67,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [googleEmail, setGoogleEmail] = useState<string | null>(null);
   const [needsDeviceAuth, setNeedsDeviceAuth] = useState(false);
+  const [gateError, setGateError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [transitioning, setTransitioning] = useState(false);
 
@@ -79,8 +89,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setLoading(false);
         return;
       }
-      // Google session (shared company account) — gate passed.
+      // Gate account (Google or email/password) — only the owner email proceeds.
+      if (u.email && !ALLOWED_GATE_EMAILS.has(u.email.toLowerCase())) {
+        await signOut(auth);
+        setGateError('Account-kan lama oggola — isticmaal email-ka shirkadda');
+        setLoading(false);
+        return;
+      }
       // If this device was authorised before, swap straight into its session.
+      setGateError(null);
       setGoogleEmail(u.email);
       const creds = loadDeviceCredentials();
       if (creds && db && auth) {
@@ -105,16 +122,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   async function signInWithGoogle() {
     if (!auth) throw new Error('Firebase ma diyaarsana — hubi .env');
+    // Redirect flow — reliable on desktop browsers, embedded webviews,
+    // Electron, and mobile (popup↔opener messaging is fragile there).
     const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
     try {
       await signInWithPopup(auth, provider);
     } catch (e: any) {
-      if (e?.code === 'auth/popup-blocked' || e?.code === 'auth/popup-closed-by-user') {
+      if (e?.code !== 'auth/cancelled-popup-request') {
         await signInWithRedirect(auth, provider);
         return;
       }
       throw e;
     }
+  }
+
+  async function signInWithEmail(email: string, password: string) {
+    if (!auth) throw new Error('Firebase ma diyaarsana — hubi .env');
+    setGateError(null);
+    await signInWithEmailAndPassword(auth, email, password);
   }
 
   /** Create (or reuse) the hidden device auth account, then claim the code. */
@@ -199,8 +225,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   return (
     <Ctx.Provider value={{
-      fbUser, session, needsDeviceAuth, googleEmail, loading: loading || transitioning,
-      signInWithGoogle, pairDevice, bootstrapSuperAdmin, logout,
+      fbUser, session, needsDeviceAuth, googleEmail, gateError, loading: loading || transitioning,
+      signInWithGoogle, signInWithEmail, pairDevice, bootstrapSuperAdmin, logout,
     }}>
       {children}
     </Ctx.Provider>

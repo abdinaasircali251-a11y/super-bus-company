@@ -6,7 +6,7 @@ import { branchName, type DeviceDoc, type BranchId } from '../lib/types';
 import { PageHeader, Modal, Confirm, Badge, Icon, EmptyState, Spinner } from '../components/ui';
 import { useToast } from '../context/ToastContext';
 import { db } from '../firebase';
-import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
+import { doc, setDoc, serverTimestamp, Timestamp } from 'firebase/firestore';
 import { newPairingCode } from '../lib/device';
 
 export default function Devices() {
@@ -37,7 +37,7 @@ export default function Devices() {
         claimedBy: '',
         createdBy: session?.deviceId || '',
         createdAt: serverTimestamp(),
-        expiresAt: new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
+        expiresAt: Timestamp.fromMillis(Date.now() + 24 * 3600 * 1000),
       });
       setGenerated(code);
     } catch (e: any) { setErr(e?.message || 'Khalad'); }

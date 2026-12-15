@@ -15,14 +15,27 @@ function GoogleMark() {
 }
 
 export default function Login() {
-  const { signInWithGoogle } = useAuth();
+  const { signInWithGoogle, signInWithEmail, gateError } = useAuth();
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
 
   async function go() {
     setBusy(true); setErr('');
     try {
       await signInWithGoogle();
+    } catch (e: any) {
+      setErr(friendly(e));
+      setBusy(false);
+    }
+  }
+
+  async function goEmail(ev: React.FormEvent) {
+    ev.preventDefault();
+    setBusy(true); setErr('');
+    try {
+      await signInWithEmail(email.trim(), password);
     } catch (e: any) {
       setErr(friendly(e));
       setBusy(false);
@@ -37,13 +50,25 @@ export default function Login() {
         <p className="sub">Nidaamka Maamulka — Garoowe · Boosaaso · Gaalkacyo</p>
         {firebaseConfigured ? (
           <>
+            <form onSubmit={goEmail} style={{ textAlign: 'left' }}>
+              <div className="field">
+                <label>Email-ka Shirkadda</label>
+                <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="shirkadda@gmail.com" required />
+              </div>
+              <div className="field">
+                <label>Password-ka</label>
+                <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" required />
+              </div>
+              <button className="btn" type="submit" disabled={busy} style={{ width: '100%' }}>
+                {busy ? 'Fadhiga...' : 'Soo Gal'}
+              </button>
+            </form>
+            <div className="divider"><span>ama</span></div>
             <button className="google-btn" onClick={go} disabled={busy}>
-              <GoogleMark /> {busy ? 'Fadhiga...' : 'Ku Soo Gal Google Account-ka Shirkadda'}
+              <GoogleMark /> {busy ? 'Fadhiga...' : 'Ku Soo Gal Google'}
             </button>
-            <p className="hint" style={{ marginTop: 14 }}>
-              Hal account oo Google ah ayaa loo isticmaalaa dhammaan laamaha.
-            </p>
             {err && <p className="error-text" style={{ marginTop: 10 }}>{err}</p>}
+            {gateError && <p className="error-text" style={{ marginTop: 10 }}>{gateError}</p>}
           </>
         ) : (
           <div style={{ textAlign: 'left' }}>
@@ -65,5 +90,8 @@ function friendly(e: any): string {
   if (code.includes('popup-closed')) return 'Popup-ka waa la xiray — isku day mar kale';
   if (code.includes('network')) return 'Internet-ka hubi';
   if (code.includes('unauthorized-domain')) return 'Domain-kan looma oggola — Authorized Domains ku dar Firebase Console';
+  if (code.includes('invalid-credential') || code.includes('wrong-password') || code.includes('user-not-found') || code.includes('invalid-email'))
+    return 'Email ama password waa qaldan';
+  if (code.includes('too-many-requests')) return 'Isku dayo badan — sug xoogaa kadibna isku day';
   return e?.message || 'Khalad ayaa dhacay';
 }

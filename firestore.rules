@@ -74,7 +74,10 @@ service cloud.firestore {
 
     // ---------- pairing codes ----------
     match /pairingCodes/{code} {
-      allow read: if isAdmin();
+      // admin reads all; the claiming device may read ITS claimed code
+      // (needed to discover the intended role/branch after claiming)
+      allow read: if isAdmin()
+        || (signedIn() && resource.data.claimedBy == request.auth.uid);
       allow create: if isAdmin();
       // a device claims an unused, unexpired code — only used/claimedBy may change
       allow update: if signedIn()
