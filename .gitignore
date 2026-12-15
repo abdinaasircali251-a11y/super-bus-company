@@ -1,0 +1,31 @@
+# Dependencies
+node_modules/
+functions/node_modules/
+
+# Build output
+dist/
+build/
+
+# Environment & secrets — NEVER commit
+.env
+.env.*
+!.env.example
+*.local
+serviceAccount*.json
+*-service-account*.json
+.firebase/
+
+# Logs
+*.log
+firebase-debug.log
+firestore-debug.log
+ui-debug.log
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Backups downloaded from the app may contain live company data
+backups/*.json
