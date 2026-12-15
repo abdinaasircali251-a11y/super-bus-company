@@ -5,8 +5,9 @@ import { fmtDateTime } from '../lib/format';
 import { branchName, type DeviceDoc, type BranchId } from '../lib/types';
 import { PageHeader, Modal, Confirm, Badge, Icon, EmptyState, Spinner } from '../components/ui';
 import { useToast } from '../context/ToastContext';
-import { functions } from '../firebase';
-import { httpsCallable } from 'firebase/functions';
+import { db } from '../firebase';
+import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
+import { newPairingCode } from '../lib/device';
 
 export default function Devices() {
   const { session } = useAuth();
@@ -23,17 +24,23 @@ export default function Devices() {
   const [err, setErr] = useState('');
 
   async function createCode() {
-    if (!functions) { setErr('Cloud Functions lama helin — ma deploy-gareysay?'); return; }
+    if (!db) { setErr('Firestore ma diyaarsana'); return; }
     setBusy(true); setErr('');
     try {
-      const fn = httpsCallable(functions, 'createPairingCode');
-      const res: any = await fn({
+      const code = newPairingCode(6);
+      await setDoc(doc(db, 'pairingCodes', code), {
+        code,
         role: pairRole,
         branchId: pairRole === 'branch' ? pairBranch : null,
-        label: pairLabel || undefined,
+        label: pairLabel || '',
+        used: false,
+        claimedBy: '',
+        createdBy: session?.deviceId || '',
+        createdAt: serverTimestamp(),
+        expiresAt: new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
       });
-      setGenerated(res.data.code);
-    } catch (e: any) { setErr(e?.message || 'Khalad — functions deploy ma la sameeyay?'); }
+      setGenerated(code);
+    } catch (e: any) { setErr(e?.message || 'Khalad'); }
     finally { setBusy(false); }
   }
 

@@ -1,49 +1,102 @@
 rules_version = '2';
 // ============================================================
-// SUPER BUS COMPANY — Firestore Security Rules
+// SUPER BUS COMPANY — Firestore Security Rules (Spark-plan model)
 // Ku dheji: Firebase Console → Firestore Database → Rules → Publish
 //
-// Qaabka amniga:
-//   * Hal Google account ayaa la wadaagaa — laakiin aqalmarinta
-//     (authorisation) waxay ku salaysan tahay DEVICE claims ee
-//     custom-token-ka Cloud Functions-ka soo saaro.
-//   * request.auth.token.role / branchId / deviceId — client-ku
-//     ma beddeli karo; Firebase Admin SDK oo keliya ayaa qora.
-//   * Laan (branch) device → arkaa/qora KALIYA xogta laantiisa.
+// Qaabka amniga (billing/Baze lama rabo):
+//   * Google sign-in waa albaabka gudaha (hal Gmail oo shirkad ah).
+//   * Ka dib device-ku wuxuu helaa anonymous Firebase session —
+//     request.auth.uid = identity-ga aaladda.
+//   * devices/{uid} document wuxuu xambaarsanayaa role + branchId.
+//   * Rules-ka wuxuu get() ku eegaa devices/{request.auth.uid} —
+//     client-ku ma been abuuri karo role-kiisa: doc-ka wuxuu abuurmaa
+//     kaliya pairing code la sheegtay ama bootstrap-ka ugu horreeya.
+//   * Laan device → arkaa/qora KALIYA xogta laantiisa.
 //   * superadmin device → arkaa/qora dhammaan.
-//   * Google-session kaliya (aan device claim lahayn) waxba ma aqal.
 // ============================================================
 service cloud.firestore {
   match /databases/{database}/documents {
 
     function signedIn() { return request.auth != null; }
-    function tok() { return request.auth.token; }
+    function devPath(uid) {
+      return /databases/$(database)/documents/devices/$(uid);
+    }
+    function hasDevice() {
+      return signedIn() && exists(devPath(request.auth.uid));
+    }
+    function dev() {
+      return get(devPath(request.auth.uid)).data;
+    }
     function isAdmin() {
-      return signedIn() && tok().role == 'superadmin' && tok().deviceId is string;
+      return hasDevice() && dev().role == 'superadmin' && dev().revoked != true;
     }
     function isBranch() {
-      return signedIn() && tok().role == 'branch'
-        && tok().deviceId is string && tok().branchId is string;
+      return hasDevice() && dev().role == 'branch' && dev().revoked != true;
     }
-    function branch() { return tok().branchId; }
+    function branch() { return dev().branchId; }
 
-    // ---------- shared helpers for business collections ----------
+    // ---------- bootstrap lock ----------
+    match /settings/bootstrapDone {
+      allow read: if signedIn();
+      allow create, update, delete: if isAdmin();
+    }
+    match /settings/{doc} {
+      allow read: if hasDevice();
+      allow write: if isAdmin();
+    }
+
+    // ---------- devices ----------
+    match /devices/{uid} {
+      // device reads its own doc; admin reads all
+      allow read: if isAdmin() || (signedIn() && request.auth.uid == uid);
+      // create: (a) pairing-code path — code claimed by THIS uid,
+      //           role/branch must match the code's intended values
+      //         (b) bootstrap — first-ever device, only while no lock exists
+      allow create: if signedIn() && request.auth.uid == uid && (
+        (
+          request.resource.data.pairCode is string
+          && exists(/databases/$(database)/documents/pairingCodes/$(request.resource.data.pairCode))
+          && get(/databases/$(database)/documents/pairingCodes/$(request.resource.data.pairCode)).data.claimedBy == request.auth.uid
+          && get(/databases/$(database)/documents/pairingCodes/$(request.resource.data.pairCode)).data.used == true
+          && request.resource.data.role == get(/databases/$(database)/documents/pairingCodes/$(request.resource.data.pairCode)).data.role
+          && (request.resource.data.role != 'branch'
+              || request.resource.data.branchId == get(/databases/$(database)/documents/pairingCodes/$(request.resource.data.pairCode)).data.branchId)
+        )
+        ||
+        (request.resource.data.role == 'superadmin'
+          && !exists(/databases/$(database)/documents/settings/bootstrapDone))
+      );
+      // admin may rename/re-role/re-branch/revoke — never change pairCode
+      allow update: if isAdmin()
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['pairCode', 'createdBy']);
+      allow delete: if isAdmin();
+    }
+
+    // ---------- pairing codes ----------
+    match /pairingCodes/{code} {
+      allow read: if isAdmin();
+      allow create: if isAdmin();
+      // a device claims an unused, unexpired code — only used/claimedBy may change
+      allow update: if signedIn()
+        && resource.data.used == false
+        && resource.data.claimedBy == ''
+        && resource.data.expiresAt > request.time
+        && request.resource.data.used == true
+        && request.resource.data.claimedBy == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['used', 'claimedBy']);
+      allow delete: if isAdmin();
+    }
+
+    // ---------- business collections (branch-scoped) ----------
     function docInScope() {
       return resource.data.branchId == branch();
     }
     function writeInScope() {
-      // create: doc must be stamped with this device's branch
-      // update: doc stays in the same branch (no cross-branch moves)
       return request.resource.data.branchId == branch()
         && (!exists(request.path) || resource.data.branchId == branch());
     }
-    function validDevice() {
-      // every business write records which authorised device did it
-      return !('deviceId' in request.resource.data)
-        || request.resource.data.deviceId == tok().deviceId;
-    }
 
-    // ---------- business collections (branch-scoped) ----------
     match /trips/{id} {
       allow read: if isAdmin() || (isBranch() && docInScope());
       allow create: if (isAdmin() && request.resource.data.branchId is string)
@@ -85,33 +138,11 @@ service cloud.firestore {
       allow create, update, delete: if isAdmin();
     }
 
-    // ---------- devices & pairing codes — function-owned ----------
-    match /devices/{id} {
-      allow read: if isAdmin();
-      // create happens inside Cloud Functions (Admin SDK bypasses rules)
-      allow create: if false;
-      // Super Admin may change name/role/branch/revoked — never the secret hash
-      allow update: if isAdmin()
-        && !request.resource.data.diff(resource.data).affectedKeys()
-              .hasAny(['secretHash']);
-      allow delete: if isAdmin();
-    }
-    match /pairingCodes/{id} {
-      allow read: if isAdmin();
-      allow create, update, delete: if false; // Cloud Functions only
-    }
-
     // ---------- activity logs — append-only ----------
     match /activityLogs/{id} {
       allow create: if isAdmin() || isBranch();
       allow read: if isAdmin();
       allow update, delete: if false;
-    }
-
-    // ---------- settings ----------
-    match /settings/{id} {
-      allow read: if isAdmin() || isBranch();
-      allow write: if isAdmin();
     }
 
     // ---------- everything else: denied ----------

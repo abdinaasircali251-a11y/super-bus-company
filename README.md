@@ -5,24 +5,24 @@ Website maamul oo dhamaystiran oo loogu talagalay **SUPER Bus Company** — sadd
 ## Sida uu u shaqeeyo (Architecture)
 
 ```
-Google Sign-In (1 shared company Gmail)
+Google Sign-In (1 shared company Gmail)   ← albaabka gudaha
+        │
+        ▼  device-session swap (automatic)
+Hidden device auth user: dev_<id>@device.super
+        │  request.auth.uid = device identity
+        ▼
+Firestore rules → get(devices/{uid}) → { role, branchId }
         │
         ▼
-┌─────────────────────────────────┐
-│  Cloud Functions (authorisation)│
-│  deviceLogin / claimDevice /    │
-│  createPairingCode / bootstrap  │
-└─────────────────────────────────┘
-        │  custom token + claims
-        ▼
-Device session: { role: superadmin|branch, branchId, deviceId }
-        │
-        ▼
-Firestore rules enforce: branch devices ONLY see/write their
-own branchId docs; superadmin devices see everything.
+branch devices ONLY see/write their own branchId docs;
+superadmin devices see everything — server-enforced.
 ```
 
-**Hal Gmail** ayaa la isticmaalaa dhammaan aaladaha. Maadaama Google Sign-In aanu kala soocayn shaqaalaha, **device-ka** ayaa lala xisaabtamaa: Super Admin wuxuu abuuraa **pairing code** → aaladda cusub waxay gudubtaa code-ka markeed ugu horreysa → server-ku wuxuu siiyaa custom token leh `role` + `branchId` claims → rules-ka Firestore ayaa runtii xaqiijiya (mana aha kaliya buttons la qariyey).
+**Hal Gmail** ayaa la isticmaalaa dhammaan aaladaha. Maadaama Google Sign-In aanu kala soocayn shaqaalaha, **device-ka** ayaa lala xisaabtamaa: Super Admin wuxuu abuuraa **pairing code** → aaladda cusub waxay gudubtaa code-ka → waxay abuurtaa hidden device auth account (`dev_*@device.super`) → `devices/{uid}` wuxuu kaydsanayaa `role` + `branchId` → rules-ka Firestore ayaa runtii xaqiijiya (mana aha kaliya buttons la qariyey). Device-ku wuxuu xasuustaa session-kisa — marka app-ka la furfurto, dashboard-kaaga si toos ah ayuu furmaa.
+
+> **Note:** `functions/` folder wuxuu ka koobnaa custom-token model oo kale —
+> upgrade path haddii project-ka lala tago **Blaze plan**. Nidaamka hadda
+> wuu shaqeeyaa **Spark plan (bilaash)** — deploy lama rabo functions-ka.
 
 ## Stack
 React 19 + TypeScript + Vite · Firebase Auth (Google + custom token) · Cloud Firestore (real-time + offline cache) · Cloud Functions (device auth) · jsPDF + SheetJS (PDF/Excel) · Recharts
@@ -35,12 +35,9 @@ npm run dev               # http://localhost:5173
 ```
 
 ## Firebase setup (mar kasta oo la qoran yahay)
-1. **Authentication → Sign-in method** → daami **Google**
-2. **Firestore Database** → Create database → ku dheji `firestore.rules`
-3. **Indexes** → deploy `firestore.indexes.json` (`firebase deploy --only firestore:indexes`)
-4. **Functions** → `cd functions && npm install` → `firebase deploy --only functions`
-   (Cloud Functions waxay u baahan yihiin Blaze plan — free tier waa ballaarin)
-5. **Hosting** (ikhtiyaari): `npm run build && firebase deploy --only hosting`
+1. **Authentication → Get started → Sign-in method** → daami **Google** + **Email/Password**
+2. **Firestore Database** → Create database → rules + indexes: `npx firebase deploy --only firestore`
+3. **Hosting** (ikhtiyaari): `npm run build && npx firebase deploy --only hosting`
 
 ## Firestore collections
 | Collection | Scope | Content |

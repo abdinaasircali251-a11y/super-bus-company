@@ -1,40 +1,25 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { loadDeviceCredentials, defaultDeviceName } from '../lib/device';
+import { defaultDeviceName } from '../lib/device';
 import { Icon, Spinner } from '../components/ui';
 
 function friendly(e: any): string {
   const code = e?.code || '';
-  if (code.includes('not-found')) return 'Code-ku ma shaqeeyo ama horey ayaa loo isticmaalay';
-  if (code.includes('deadline-exceeded')) return 'Code-ku wuu dhacay — ka codsado Super Admin mid cusub';
-  if (code.includes('failed-precondition')) return e?.message || 'Setup-ku horey ayuu dhammaaday';
-  if (code.includes('permission-denied')) return e?.message || 'Lama oggola';
+  const msg = e?.message || '';
+  if (code.includes('permission-denied')) return 'Code-ku ma shaqeeyo, waa la isticmaalay, ama wuu dhacay — code cusub ka codsado Super Admin';
+  if (code.includes('already-exists') || code.includes('email-already-in-use')) return 'Aaladdan horey ayaa loo diiwaangeliyay';
   if (code.includes('network') || code.includes('unavailable')) return 'Internet-ka hubi';
-  if (code.includes('not-found-fn') || e?.message?.includes('NOT_FOUND')) return 'Cloud Functions lama helin — ma deploy-gareysay?';
-  return e?.message || 'Khalad ayaa dhacay';
+  if (code.includes('invalid-email') || code.includes('operation-not-allowed')) return 'Email/Password sign-in lama shideyn — Authentication console-ka';
+  return msg || 'Khalad ayaa dhacay';
 }
 
 export default function PairDevice() {
-  const { googleEmail, pairDevice, bootstrapSuperAdmin, resumeDeviceSession, logout } = useAuth();
+  const { googleEmail, pairDevice, bootstrapSuperAdmin, logout } = useAuth();
   const [tab, setTab] = useState<'code' | 'setup'>('code');
   const [code, setCode] = useState('');
   const [name, setName] = useState(defaultDeviceName());
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
-  const tried = useRef(false);
-
-  // If this device was authorised before, its saved credentials
-  // restore the session automatically — no code needed again.
-  useEffect(() => {
-    if (tried.current) return;
-    tried.current = true;
-    if (loadDeviceCredentials()) {
-      setBusy(true);
-      resumeDeviceSession()
-        .catch(() => setErr('Aaladdan waa la joojiyay ama xogteedu waa khalad — isticmaal code cusub.'))
-        .finally(() => setBusy(false));
-    }
-  }, [resumeDeviceSession]);
 
   async function claim() {
     if (!code.trim()) { setErr('Geli code-ka aad ka heshay Super Admin'); return; }
@@ -63,7 +48,7 @@ export default function PairDevice() {
         <div className="brand-logo big"><Icon name="device" size={30} /></div>
         <h1>Oggolaanshaha Aaladda</h1>
         <p className="sub">
-          Galaystay: <strong>{googleEmail}</strong><br />
+          Galaystay: <strong>{googleEmail || 'company account'}</strong><br />
           Aaladdan uma hayso oggolaansho weli.
         </p>
 

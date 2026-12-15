@@ -1,26 +1,35 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import {
   onAuthStateChanged, signInWithPopup, signInWithRedirect, getRedirectResult,
-  signInWithCustomToken, signOut, GoogleAuthProvider, type User,
+  signInWithEmailAndPassword, createUserWithEmailAndPassword,
+  signOut, deleteUser, GoogleAuthProvider, type User,
 } from 'firebase/auth';
-import { httpsCallable } from 'firebase/functions';
-import { auth, functions } from '../firebase';
+import { doc, getDoc, setDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
+import { auth, db } from '../firebase';
 import type { Session, BranchId } from '../lib/types';
-import { loadDeviceCredentials, saveDeviceCredentials, defaultDeviceName } from '../lib/device';
+import { loadDeviceCredentials, saveDeviceCredentials, clearDeviceCredentials, defaultDeviceName } from '../lib/device';
+
+/**
+ * Auth model (works on the free Spark plan — no Cloud Functions needed):
+ *
+ *   1. Google sign-in = the company front door (one shared Gmail).
+ *   2. Each authorised device then gets its own hidden Firebase Auth user:
+ *      `dev_<id>@device.super` with a generated secret stored on the device.
+ *      That account's uid keys `devices/{uid}` → { role, branchId }.
+ *   3. Firestore rules resolve request.auth.uid → devices doc → enforce
+ *      branch isolation and Super Admin scope server-side.
+ */
+
+const DEVICE_DOMAIN = '@device.super';
 
 interface AuthCtx {
   fbUser: User | null;
   session: Session | null;
-  /** Google account is signed in but this device has no authorised session yet. */
   needsDeviceAuth: boolean;
   googleEmail: string | null;
   loading: boolean;
   signInWithGoogle: () => Promise<void>;
-  /** Stored credentials on this device → Cloud Function → custom-token session. */
-  resumeDeviceSession: () => Promise<void>;
-  /** New device claims a pairing code created by Super Admin. */
   pairDevice: (code: string, deviceName?: string) => Promise<void>;
-  /** First-time setup — only works while zero devices exist (or for the owner email). */
   bootstrapSuperAdmin: (deviceName?: string) => Promise<void>;
   logout: () => Promise<void>;
 }
@@ -28,15 +37,19 @@ interface AuthCtx {
 const Ctx = createContext<AuthCtx>({} as AuthCtx);
 export const useAuth = () => useContext(Ctx);
 
-async function sessionFromUser(u: User): Promise<Session | null> {
-  const tok = await u.getIdTokenResult();
-  const c = tok.claims;
-  if (!c.deviceId || !c.role) return null;
+const isDeviceUser = (u: User) => !!u.email?.endsWith(DEVICE_DOMAIN);
+
+async function sessionFromDevice(uid: string): Promise<Session | null> {
+  if (!db) return null;
+  const snap = await getDoc(doc(db, 'devices', uid));
+  if (!snap.exists()) return null;
+  const d = snap.data();
+  if (d.revoked) return null;
   return {
-    deviceId: String(c.deviceId),
-    deviceName: String(c.deviceName || 'Device'),
-    role: c.role === 'superadmin' ? 'superadmin' : 'branch',
-    branchId: (c.branchId as BranchId) || null,
+    deviceId: uid,
+    deviceName: String(d.name || 'Device'),
+    role: d.role === 'superadmin' ? 'superadmin' : 'branch',
+    branchId: (d.branchId as BranchId) || null,
   };
 }
 
@@ -46,6 +59,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [googleEmail, setGoogleEmail] = useState<string | null>(null);
   const [needsDeviceAuth, setNeedsDeviceAuth] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [transitioning, setTransitioning] = useState(false);
 
   useEffect(() => {
     if (!auth) { setLoading(false); return; }
@@ -54,22 +68,37 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setFbUser(u);
       if (!u) {
         setSession(null);
-        setNeedsDeviceAuth(false);
-        setGoogleEmail(null);
         setLoading(false);
         return;
       }
-      const s = await sessionFromUser(u);
-      if (s) {
+      if (isDeviceUser(u)) {
+        // authorised-device session → load its role/branch from devices doc
+        const s = await sessionFromDevice(u.uid);
         setSession(s);
-        setNeedsDeviceAuth(false);
-      } else {
-        // A plain Google session (the shared company account) — device not yet authorised.
-        setSession(null);
-        setGoogleEmail(u.email);
-        setNeedsDeviceAuth(true);
+        setNeedsDeviceAuth(!s);
+        setLoading(false);
+        return;
       }
-      setLoading(false);
+      // Google session (shared company account) — gate passed.
+      // If this device was authorised before, swap straight into its session.
+      setGoogleEmail(u.email);
+      const creds = loadDeviceCredentials();
+      if (creds && db && auth) {
+        setTransitioning(true);
+        try {
+          await signOut(auth);
+          await signInWithEmailAndPassword(auth, creds.email, creds.password);
+          // onAuthStateChanged fires again with the device session
+        } catch {
+          setNeedsDeviceAuth(true); // creds stale/revoked → re-pair
+        } finally {
+          setTransitioning(false);
+        }
+      } else {
+        setSession(null);
+        setNeedsDeviceAuth(true);
+        setLoading(false);
+      }
     });
     return unsub;
   }, []);
@@ -86,36 +115,78 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       throw e;
     }
-    // onAuthStateChanged picks the Google user up → needsDeviceAuth → try stored creds.
-    const creds = loadDeviceCredentials();
-    if (creds) await resumeDeviceSession();
   }
 
-  async function resumeDeviceSession() {
-    if (!auth || !functions) throw new Error('Firebase ma diyaarsana');
-    const creds = loadDeviceCredentials();
-    if (!creds) return;
-    const fn = httpsCallable(functions, 'deviceLogin');
-    const res: any = await fn({ deviceId: creds.deviceId, secret: creds.secret });
-    await signInWithCustomToken(auth, res.data.token);
+  /** Create (or reuse) the hidden device auth account, then claim the code. */
+  async function ensureDeviceUser(): Promise<User> {
+    if (!auth) throw new Error('Firebase ma diyaarsana');
+    if (auth.currentUser && isDeviceUser(auth.currentUser)) return auth.currentUser;
+    const id = Math.random().toString(36).slice(2, 10);
+    const password = crypto.randomUUID() + crypto.randomUUID();
+    const email = `dev_${id}${DEVICE_DOMAIN}`;
+    const cred = await createUserWithEmailAndPassword(auth, email, password);
+    saveDeviceCredentials({ email, password });
+    return cred.user;
   }
 
   async function pairDevice(code: string, deviceName?: string) {
-    if (!auth || !functions) throw new Error('Firebase ma diyaarsana');
-    const fn = httpsCallable(functions, 'claimDevice');
-    const res: any = await fn({ code: code.trim().toUpperCase(), deviceName: deviceName || defaultDeviceName() });
-    const { deviceId, secret, token } = res.data;
-    saveDeviceCredentials({ deviceId, secret });
-    await signInWithCustomToken(auth, token);
+    if (!auth || !db) throw new Error('Firebase ma diyaarsana');
+    const c = code.trim().toUpperCase();
+    if (!c) throw new Error('Geli code-ka');
+
+    // If we still hold the Google session, leave it — the device user takes over.
+    if (auth.currentUser && !isDeviceUser(auth.currentUser)) await signOut(auth);
+    const u = await ensureDeviceUser();
+
+    try {
+      // 1) claim the code (rules: only if unused → sets claimedBy = our uid)
+      await updateDoc(doc(db, 'pairingCodes', c), {
+        used: true, claimedBy: u.uid,
+      });
+      // 2) read the code's intended role/branch
+      const codeSnap = await getDoc(doc(db, 'pairingCodes', c));
+      const cd = codeSnap.data()!;
+      // 3) create our devices doc (rules verify claim + role/branch match)
+      await setDoc(doc(db, 'devices', u.uid), {
+        name: deviceName || defaultDeviceName(),
+        role: cd.role,
+        branchId: cd.branchId || null,
+        pairCode: c,
+        revoked: false,
+        createdBy: googleEmail || '',
+        createdAt: serverTimestamp(),
+      });
+    } catch (e) {
+      // code invalid/used → remove the orphaned auth user we just made
+      clearDeviceCredentials();
+      try { await deleteUser(u); } catch { /* already used uid — keep it */ }
+      throw e;
+    }
   }
 
   async function bootstrapSuperAdmin(deviceName?: string) {
-    if (!auth || !functions) throw new Error('Firebase ma diyaarsana');
-    const fn = httpsCallable(functions, 'bootstrapSuper');
-    const res: any = await fn({ deviceName: deviceName || defaultDeviceName() });
-    const { deviceId, secret, token } = res.data;
-    saveDeviceCredentials({ deviceId, secret });
-    await signInWithCustomToken(auth, token);
+    if (!auth || !db) throw new Error('Firebase ma diyaarsana');
+    if (auth.currentUser && !isDeviceUser(auth.currentUser)) await signOut(auth);
+    const u = await ensureDeviceUser();
+    try {
+      await setDoc(doc(db, 'devices', u.uid), {
+        name: deviceName || defaultDeviceName(),
+        role: 'superadmin',
+        branchId: null,
+        pairCode: '',
+        revoked: false,
+        createdBy: googleEmail || '',
+        createdAt: serverTimestamp(),
+      });
+      // lock bootstrap — no more free superadmin devices
+      await setDoc(doc(db, 'settings', 'bootstrapDone'), {
+        at: serverTimestamp(), by: googleEmail || '',
+      });
+    } catch (e) {
+      clearDeviceCredentials();
+      try { await deleteUser(u); } catch { /* ignore */ }
+      throw e;
+    }
   }
 
   async function logout() {
@@ -123,12 +194,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setSession(null);
     setNeedsDeviceAuth(false);
     setGoogleEmail(null);
+    // keep device credentials: next Google sign-in restores the device session
   }
 
   return (
     <Ctx.Provider value={{
-      fbUser, session, needsDeviceAuth, googleEmail, loading,
-      signInWithGoogle, resumeDeviceSession, pairDevice, bootstrapSuperAdmin, logout,
+      fbUser, session, needsDeviceAuth, googleEmail, loading: loading || transitioning,
+      signInWithGoogle, pairDevice, bootstrapSuperAdmin, logout,
     }}>
       {children}
     </Ctx.Provider>
